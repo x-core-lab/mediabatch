@@ -20,7 +20,7 @@ jobs:
           - os: ubuntu-22.04
             platform: linux/amd64
             artifact: mediabatch-linux-amd64
-          - os: macos-14
+          - os: macos-latest
             platform: darwin/universal
             artifact: mediabatch-macos.zip
 
@@ -60,7 +60,7 @@ jobs:
           mv build/bin/mediabatch build/bin/mediabatch-linux-amd64
 
       - name: Build macOS
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-latest'
         run: |
           wails build -clean -platform darwin/universal
           cd build/bin && zip -r mediabatch-macos.zip mediabatch.app
