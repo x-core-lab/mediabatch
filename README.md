@@ -6,10 +6,9 @@ A fast, lightweight, cross-platform desktop application for batch downloading vi
 
 - **Multi-threaded downloading** — accelerated parallel downloads (`-N 8`) powered by `yt-dlp` and `ffmpeg`.
 - **Zero-config first run** — automatically downloads and configures `yt-dlp` and `ffmpeg` in the background on first launch.
-- **Live progress tracking** — real-time progress bar, download speed, ETA, and detailed execution logs.
-- **Browser cookies support** — seamlessly download private playlists (e.g. YouTube Liked Videos) using Chrome, Edge, Firefox, or Safari cookies.
+- **Built-in YouTube Sign-In** — click **Sign in to YouTube** once to unlock private playlists (e.g. Liked Videos, Watch Later) and age-restricted videos without browser extensions or manual cookie files.
+- **Silent background mode & System Tray** — runs cleanly with no console popups; close or click **Hide to Tray** to keep downloads running quietly in the background.
 - **Format & quality selector** — choose between Best Available, 1080p, 720p, or MP3 audio extraction.
-- **Clean dark UI** — native desktop performance with a minimal memory footprint.
 
 ## Download
 
@@ -30,3 +29,4 @@ Grab the latest pre-built binary for **Windows**, **Linux**, or **macOS** from t
 git clone [https://github.com/x-core-lab/mediabatch.git](https://github.com/x-core-lab/mediabatch.git)
 cd mediabatch
 wails build -clean
+```
