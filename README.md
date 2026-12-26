@@ -1,19 +1,30 @@
-# README
+# MediaBatch
 
-## About
+A fast, lightweight, cross-platform desktop application for batch downloading videos, playlists, and audio — built with **Go** and **Wails**.
 
-This is the official Wails Vanilla template.
+## Features
 
-You can configure the project by editing `wails.json`. More information about the project settings can be found
-here: https://wails.io/docs/reference/project-config
+- **Multi-threaded downloading** — accelerated parallel downloads (`-N 8`) powered by `yt-dlp` and `ffmpeg`.
+- **Zero-config first run** — automatically downloads and configures `yt-dlp` and `ffmpeg` in the background on first launch.
+- **Live progress tracking** — real-time progress bar, download speed, ETA, and detailed execution logs.
+- **Browser cookies support** — seamlessly download private playlists (e.g. YouTube Liked Videos) using Chrome, Edge, Firefox, or Brave cookies.
+- **Format & quality selector** — choose between Best Available, 1080p, 720p, or MP3 audio extraction.
+- **Clean dark UI** — native desktop performance with a minimal memory footprint.
 
-## Live Development
+## Download
 
-To run in live development mode, run `wails dev` in the project directory. This will run a Vite development
-server that will provide very fast hot reload of your frontend changes. If you want to develop in a browser
-and have access to your Go methods, there is also a dev server that runs on http://localhost:34115. Connect
-to this in your browser, and you can call your Go code from devtools.
+Grab the latest pre-built binary for **Windows**, **Linux**, or **macOS** from the [Releases](https://github.com/x-core-lab/mediabatch/releases/latest) page.
 
-## Building
+## Tech Stack
 
-To build a redistributable, production mode package, use `wails build`.
+- **Backend:** Go (Golang)
+- **Desktop Framework:** Wails v2
+- **Engine:** `yt-dlp` + `ffmpeg`
+- **CI/CD:** GitHub Actions (automated cross-platform builds & releases)
+
+## Building from Source
+
+```bash
+git clone [https://github.com/x-core-lab/mediabatch.git](https://github.com/x-core-lab/mediabatch.git)
+cd mediabatch
+wails build -clean
