@@ -41,11 +41,11 @@ func (a *App) SelectFolder() (string, error) {
 }
 
 func (a *App) emitLog(msg string) {
-	runtime.EventsEmit(a.ctx, "download-log", msg)
+	runtime.EventsEmit(a.ctx, "log", msg)
 }
 
 func (a *App) emitProgress(percent, speed, eta string) {
-	runtime.EventsEmit(a.ctx, "download-progress", map[string]string{
+	runtime.EventsEmit(a.ctx, "progress", map[string]string{
 		"percent": percent,
 		"speed":   speed,
 		"eta":     eta,
@@ -179,35 +179,32 @@ func (a *App) ensureDependencies() (string, string, error) {
 }
 
 // StartDownload runs yt-dlp with multi-threaded downloading and live progress updates
-func (a *App) StartDownload(rawURLs string, outputDir string, quality string, browser string) {
+func (a *App) StartDownload(rawURLs string, outputDir string, quality string, browser string) string {
+	lines := strings.Split(rawURLs, "\n")
+	var urls []string
+	for _, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if trimmed != "" {
+			urls = append(urls, trimmed)
+		}
+	}
+
+	if len(urls) == 0 {
+		return "Please paste at least one URL."
+	}
+
+	if strings.TrimSpace(outputDir) == "" {
+		return "Please select a download folder."
+	}
+
 	go func() {
 		a.emitLog("▶ Starting download...")
+		a.emitProgress("0", "Preparing...", "--:--")
 
 		ytdlpPath, ffmpegPath, err := a.ensureDependencies()
 		if err != nil {
 			a.emitLog("❌ " + err.Error())
-			runtime.EventsEmit(a.ctx, "download-finished", false)
-			return
-		}
-
-		lines := strings.Split(rawURLs, "\n")
-		var urls []string
-		for _, l := range lines {
-			trimmed := strings.TrimSpace(l)
-			if trimmed != "" {
-				urls = append(urls, trimmed)
-			}
-		}
-
-		if len(urls) == 0 {
-			a.emitLog("❌ Please paste at least one URL.")
-			runtime.EventsEmit(a.ctx, "download-finished", false)
-			return
-		}
-
-		if outputDir == "" {
-			a.emitLog("❌ Please select an output folder.")
-			runtime.EventsEmit(a.ctx, "download-finished", false)
+			a.emitProgress("0", "Error", "--:--")
 			return
 		}
 
@@ -249,14 +246,12 @@ func (a *App) StartDownload(rawURLs string, outputDir string, quality string, br
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			a.emitLog("❌ Pipe error: " + err.Error())
-			runtime.EventsEmit(a.ctx, "download-finished", false)
 			return
 		}
 		cmd.Stderr = cmd.Stdout
 
 		if err := cmd.Start(); err != nil {
 			a.emitLog("❌ Failed to start yt-dlp: " + err.Error())
-			runtime.EventsEmit(a.ctx, "download-finished", false)
 			return
 		}
 
@@ -273,14 +268,15 @@ func (a *App) StartDownload(rawURLs string, outputDir string, quality string, br
 
 		if err := cmd.Wait(); err != nil {
 			a.emitLog("⏹ Download stopped or finished with errors: " + err.Error())
-			runtime.EventsEmit(a.ctx, "download-finished", false)
+			a.emitProgress("0", "Stopped", "--:--")
 			return
 		}
 
-		a.emitProgress("100.0", "0 B/s", "00:00")
+		a.emitProgress("100", "Done", "00:00")
 		a.emitLog("✅ All downloads completed!")
-		runtime.EventsEmit(a.ctx, "download-finished", true)
 	}()
+
+	return "OK"
 }
 
 // StopDownload cancels the active download process
