@@ -258,7 +258,7 @@ func writeNetscapeCookies(path string, cookies []cdpCookie) error {
 	return os.WriteFile(path, []byte(sb.String()), 0600)
 }
 
-// SignInYouTube opens a clean app-mode login window and automatically captures the YouTube session
+// SignInYouTube opens a clean app-mode login window and automatically captures the full YouTube session
 func (a *App) SignInYouTube() string {
 	browserPath := findChromiumBrowser()
 	if browserPath == "" {
@@ -321,14 +321,24 @@ func (a *App) SignInYouTube() string {
 				if err != nil {
 					continue
 				}
-				hasAuth := false
+				hasLoginInfo := false
+				hasSAPISID := false
 				for _, c := range cookies {
-					if strings.Contains(c.Domain, "youtube.com") && (c.Name == "SAPISID" || c.Name == "__Secure-3PAPISID" || c.Name == "SID") {
-						hasAuth = true
-						break
+					if strings.Contains(c.Domain, "youtube.com") {
+						if c.Name == "LOGIN_INFO" && len(c.Value) > 10 {
+							hasLoginInfo = true
+						}
+						if c.Name == "SAPISID" || c.Name == "__Secure-3PAPISID" {
+							hasSAPISID = true
+						}
 					}
 				}
-				if hasAuth {
+				if hasLoginInfo && hasSAPISID {
+					// Wait 2 seconds so YouTube finishes setting all session cookies
+					time.Sleep(2 * time.Second)
+					if fresh, err := fetchCDPCookies(debugPort); err == nil && len(fresh) > 0 {
+						cookies = fresh
+					}
 					if err := writeNetscapeCookies(cookiesPath, cookies); err == nil {
 						_ = cmd.Process.Kill()
 						runtime.EventsEmit(a.ctx, "auth", true)
@@ -376,69 +386,85 @@ func downloadFile(url, dest string) error {
 	return err
 }
 
-func extractFFmpegFromZip(zipPath, destExe string) error {
+func extractBinaryFromZip(zipPath, targetFileName, destPath string) error {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
 
+	targetLower := strings.ToLower(targetFileName)
 	for _, f := range r.File {
-		if strings.HasSuffix(strings.ToLower(f.Name), "/bin/ffmpeg.exe") || strings.ToLower(filepath.Base(f.Name)) == "ffmpeg.exe" {
+		if strings.ToLower(filepath.Base(f.Name)) == targetLower && !f.FileInfo().IsDir() {
 			rc, err := f.Open()
 			if err != nil {
 				return err
 			}
 			defer rc.Close()
 
-			out, err := os.Create(destExe)
+			out, err := os.Create(destPath)
 			if err != nil {
 				return err
 			}
 			defer out.Close()
 
-			_, err = io.Copy(out, rc)
-			return err
+			if _, err := io.Copy(out, rc); err != nil {
+				return err
+			}
+			_ = os.Chmod(destPath, 0755)
+			return nil
 		}
 	}
-	return fmt.Errorf("ffmpeg.exe not found inside archive")
+	return fmt.Errorf("%s not found inside archive", targetFileName)
 }
 
-func (a *App) ensureDependencies() (string, string, error) {
+func (a *App) ensureDependencies() (string, string, string, error) {
 	binDir, err := a.getBinDir()
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	ytdlpName := "yt-dlp"
 	ffmpegName := "ffmpeg"
+	denoName := "deno"
 	ytdlpURL := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+	denoURL := "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
 
 	switch goruntime.GOOS {
 	case "windows":
 		ytdlpName = "yt-dlp.exe"
 		ffmpegName = "ffmpeg.exe"
+		denoName = "deno.exe"
 		ytdlpURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+		denoURL = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
 	case "darwin":
 		ytdlpURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+		if goruntime.GOARCH == "arm64" {
+			denoURL = "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-apple-darwin.zip"
+		} else {
+			denoURL = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-apple-darwin.zip"
+		}
 	}
 
 	ytdlpPath := filepath.Join(binDir, ytdlpName)
 	ffmpegPath := filepath.Join(binDir, ffmpegName)
+	denoPath := filepath.Join(binDir, denoName)
 
+	// 1. yt-dlp
 	if _, err := os.Stat(ytdlpPath); os.IsNotExist(err) {
 		if sysPath, err := exec.LookPath(ytdlpName); err == nil {
 			ytdlpPath = sysPath
 		} else {
 			a.emitLog("⏳ First run: downloading yt-dlp...")
 			if err := downloadFile(ytdlpURL, ytdlpPath); err != nil {
-				return "", "", fmt.Errorf("failed to download yt-dlp: %w", err)
+				return "", "", "", fmt.Errorf("failed to download yt-dlp: %w", err)
 			}
 			_ = os.Chmod(ytdlpPath, 0755)
 			a.emitLog("✅ yt-dlp ready.")
 		}
 	}
 
+	// 2. ffmpeg
 	if _, err := os.Stat(ffmpegPath); os.IsNotExist(err) {
 		if sysPath, err := exec.LookPath(ffmpegName); err == nil {
 			ffmpegPath = sysPath
@@ -447,12 +473,12 @@ func (a *App) ensureDependencies() (string, string, error) {
 			zipPath := filepath.Join(binDir, "ffmpeg.zip")
 			ffmpegURL := "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip"
 			if err := downloadFile(ffmpegURL, zipPath); err != nil {
-				return "", "", fmt.Errorf("failed to download ffmpeg: %w", err)
+				return "", "", "", fmt.Errorf("failed to download ffmpeg: %w", err)
 			}
 			a.emitLog("📦 Extracting ffmpeg.exe...")
-			if err := extractFFmpegFromZip(zipPath, ffmpegPath); err != nil {
+			if err := extractBinaryFromZip(zipPath, "ffmpeg.exe", ffmpegPath); err != nil {
 				_ = os.Remove(zipPath)
-				return "", "", fmt.Errorf("failed to extract ffmpeg: %w", err)
+				return "", "", "", fmt.Errorf("failed to extract ffmpeg: %w", err)
 			}
 			_ = os.Remove(zipPath)
 			a.emitLog("✅ ffmpeg ready.")
@@ -462,7 +488,31 @@ func (a *App) ensureDependencies() (string, string, error) {
 		}
 	}
 
-	return ytdlpPath, ffmpegPath, nil
+	// 3. deno (JS runtime required by yt-dlp for YouTube challenges)
+	if _, err := os.Stat(denoPath); os.IsNotExist(err) {
+		if sysPath, err := exec.LookPath(denoName); err == nil {
+			denoPath = sysPath
+		} else {
+			a.emitLog("⏳ First run: downloading Deno JS runtime (required for YouTube)...")
+			zipPath := filepath.Join(binDir, "deno.zip")
+			if err := downloadFile(denoURL, zipPath); err != nil {
+				a.emitLog("⚠️ Could not download Deno: " + err.Error())
+				denoPath = ""
+			} else {
+				a.emitLog("📦 Extracting Deno...")
+				if err := extractBinaryFromZip(zipPath, denoName, denoPath); err != nil {
+					_ = os.Remove(zipPath)
+					a.emitLog("⚠️ Could not extract Deno: " + err.Error())
+					denoPath = ""
+				} else {
+					_ = os.Remove(zipPath)
+					a.emitLog("✅ Deno ready.")
+				}
+			}
+		}
+	}
+
+	return ytdlpPath, ffmpegPath, denoPath, nil
 }
 
 // StartDownload runs yt-dlp silently in the background with live progress updates
@@ -488,7 +538,7 @@ func (a *App) StartDownload(rawURLs string, outputDir string, quality string) st
 		a.emitLog("▶ Starting download...")
 		a.emitProgress("0", "Preparing...", "--:--")
 
-		ytdlpPath, ffmpegPath, err := a.ensureDependencies()
+		ytdlpPath, ffmpegPath, denoPath, err := a.ensureDependencies()
 		if err != nil {
 			a.emitLog("❌ " + err.Error())
 			a.emitProgress("0", "Error", "--:--")
@@ -504,6 +554,10 @@ func (a *App) StartDownload(rawURLs string, outputDir string, quality string) st
 
 		if ffmpegPath != "" {
 			args = append(args, "--ffmpeg-location", filepath.Dir(ffmpegPath))
+		}
+
+		if denoPath != "" {
+			args = append(args, "--js-runtimes", "deno:"+denoPath, "--remote-components", "ejs:github")
 		}
 
 		if a.IsYouTubeSignedIn() {
