@@ -101,29 +101,13 @@ func (a *App) getCookiesPath() (string, error) {
 	return filepath.Join(appDir, "cookies.txt"), nil
 }
 
-// IsYouTubeSignedIn checks whether a saved YouTube session exists
-func (a *App) IsYouTubeSignedIn() bool {
+func (a *App) hasSavedCookies() bool {
 	p, err := a.getCookiesPath()
 	if err != nil {
 		return false
 	}
 	info, err := os.Stat(p)
-	return err == nil && info.Size() > 0
-}
-
-// SignOutYouTube removes the saved YouTube session
-func (a *App) SignOutYouTube() string {
-	p, err := a.getCookiesPath()
-	if err == nil {
-		_ = os.Remove(p)
-	}
-	appDir, err := a.getAppDir()
-	if err == nil {
-		_ = os.RemoveAll(filepath.Join(appDir, "yt-profile"))
-	}
-	runtime.EventsEmit(a.ctx, "auth", false)
-	a.emitLog("🔓 Signed out of YouTube.")
-	return "OK"
+	return err == nil && info.Size() > 30
 }
 
 func findChromiumBrowser() string {
@@ -169,13 +153,12 @@ type cdpTarget struct {
 }
 
 type cdpCookie struct {
-	Name     string  `json:"name"`
-	Value    string  `json:"value"`
-	Domain   string  `json:"domain"`
-	Path     string  `json:"path"`
-	Expires  float64 `json:"expires"`
-	Secure   bool    `json:"secure"`
-	HTTPOnly bool    `json:"httpOnly"`
+	Name    string  `json:"name"`
+	Value   string  `json:"value"`
+	Domain  string  `json:"domain"`
+	Path    string  `json:"path"`
+	Expires float64 `json:"expires"`
+	Secure  bool    `json:"secure"`
 }
 
 type cdpResponse struct {
@@ -233,11 +216,11 @@ func fetchCDPCookies(port int) ([]cdpCookie, error) {
 	}
 }
 
-func writeNetscapeCookies(path string, cookies []cdpCookie) error {
+func writeAllNetscapeCookies(path string, cookies []cdpCookie) error {
 	var sb strings.Builder
 	sb.WriteString("# Netscape HTTP Cookie File\n")
 	for _, c := range cookies {
-		if !strings.Contains(c.Domain, "youtube.com") && !strings.Contains(c.Domain, "google.com") {
+		if c.Domain == "" || c.Name == "" {
 			continue
 		}
 		includeSub := "FALSE"
@@ -258,93 +241,77 @@ func writeNetscapeCookies(path string, cookies []cdpCookie) error {
 	return os.WriteFile(path, []byte(sb.String()), 0600)
 }
 
-// SignInYouTube opens a clean app-mode login window and automatically captures the full YouTube session
-func (a *App) SignInYouTube() string {
+// OpenBrowserLogin opens an isolated browser window with an address bar so the user can sign in to ANY site (YouTube, xHamster, X, etc.)
+func (a *App) OpenBrowserLogin(startURL string) string {
 	browserPath := findChromiumBrowser()
 	if browserPath == "" {
-		return "Chrome or Edge is required to sign in to YouTube."
+		return "Chrome or Edge is required for Browser Login."
 	}
 
 	appDir, err := a.getAppDir()
 	if err != nil {
 		return err.Error()
 	}
-	profileDir := filepath.Join(appDir, "yt-profile")
+	profileDir := filepath.Join(appDir, "browser-profile")
+
 	cookiesPath, err := a.getCookiesPath()
 	if err != nil {
 		return err.Error()
 	}
 
-	const debugPort = 9229
-	loginURL := "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com"
+	targetURL := "https://www.youtube.com"
+	for _, line := range strings.Split(startURL, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+			targetURL = trimmed
+			break
+		}
+	}
 
+	const debugPort = 9229
 	cmd := exec.Command(browserPath,
 		fmt.Sprintf("--user-data-dir=%s", profileDir),
 		fmt.Sprintf("--remote-debugging-port=%d", debugPort),
-		fmt.Sprintf("--app=%s", loginURL),
 		"--disable-sync",
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-default-apps",
 		"--disable-extensions",
-		"--disable-features=ChromeWhatsNewUI,SyncPromoAfterSigninIntercept",
-		"--window-size=520,680",
+		"--disable-features=ChromeWhatsNewUI,SyncPromoAfterSigninIntercept,WebAuthenticationConditionalUI,WebAuthenticationUseWindowsHello,WebAuthenticationWinUI",
+		"--window-size=1024,720",
+		targetURL,
 	)
 
 	if err := cmd.Start(); err != nil {
-		return "Failed to open login window: " + err.Error()
+		return "Failed to open browser: " + err.Error()
 	}
 
-	a.emitLog("🔑 Sign in to YouTube in the opened window. MediaBatch will detect your login automatically...")
+	a.emitLog("🔑 Browser opened. Sign in to any site you need, then close the browser window. Sessions are saved automatically.")
 
 	go func() {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 
-		ticker := time.NewTicker(1500 * time.Millisecond)
+		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-		timeout := time.After(5 * time.Minute)
 
+		savedCount := 0
 		for {
 			select {
 			case <-done:
-				if !a.IsYouTubeSignedIn() {
-					a.emitLog("⏹ Login window closed before completing sign-in.")
+				if savedCount > 0 {
+					a.emitLog(fmt.Sprintf("✅ Saved %d session cookies for all visited sites.", savedCount))
+				} else {
+					a.emitLog("⏹ Browser closed.")
 				}
-				return
-			case <-timeout:
-				_ = cmd.Process.Kill()
-				a.emitLog("⏹ Login timed out.")
 				return
 			case <-ticker.C:
 				cookies, err := fetchCDPCookies(debugPort)
-				if err != nil {
+				if err != nil || len(cookies) == 0 {
 					continue
 				}
-				hasLoginInfo := false
-				hasSAPISID := false
-				for _, c := range cookies {
-					if strings.Contains(c.Domain, "youtube.com") {
-						if c.Name == "LOGIN_INFO" && len(c.Value) > 10 {
-							hasLoginInfo = true
-						}
-						if c.Name == "SAPISID" || c.Name == "__Secure-3PAPISID" {
-							hasSAPISID = true
-						}
-					}
-				}
-				if hasLoginInfo && hasSAPISID {
-					// Wait 2 seconds so YouTube finishes setting all session cookies
-					time.Sleep(2 * time.Second)
-					if fresh, err := fetchCDPCookies(debugPort); err == nil && len(fresh) > 0 {
-						cookies = fresh
-					}
-					if err := writeNetscapeCookies(cookiesPath, cookies); err == nil {
-						_ = cmd.Process.Kill()
-						runtime.EventsEmit(a.ctx, "auth", true)
-						a.emitLog("✅ YouTube signed in! Private playlists and Liked Videos are now unlocked.")
-						return
-					}
+				if err := writeAllNetscapeCookies(cookiesPath, cookies); err == nil {
+					savedCount = len(cookies)
 				}
 			}
 		}
@@ -493,7 +460,7 @@ func (a *App) ensureDependencies() (string, string, string, error) {
 		if sysPath, err := exec.LookPath(denoName); err == nil {
 			denoPath = sysPath
 		} else {
-			a.emitLog("⏳ First run: downloading Deno JS runtime (required for YouTube)...")
+			a.emitLog("⏳ First run: downloading Deno JS runtime...")
 			zipPath := filepath.Join(binDir, "deno.zip")
 			if err := downloadFile(denoURL, zipPath); err != nil {
 				a.emitLog("⚠️ Could not download Deno: " + err.Error())
@@ -560,7 +527,7 @@ func (a *App) StartDownload(rawURLs string, outputDir string, quality string) st
 			args = append(args, "--js-runtimes", "deno:"+denoPath, "--remote-components", "ejs:github")
 		}
 
-		if a.IsYouTubeSignedIn() {
+		if a.hasSavedCookies() {
 			if cookiesPath, err := a.getCookiesPath(); err == nil {
 				args = append(args, "--cookies", cookiesPath)
 			}

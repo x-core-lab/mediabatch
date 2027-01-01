@@ -2,9 +2,7 @@ import {
   StartDownload,
   StopDownload,
   SelectFolder,
-  SignInYouTube,
-  SignOutYouTube,
-  IsYouTubeSignedIn,
+  OpenBrowserLogin,
   HideToTray
 } from '../wailsjs/go/main/App';
 import { EventsOn } from '../wailsjs/runtime/runtime';
@@ -27,10 +25,8 @@ document.head.insertAdjacentHTML('beforeend', `
   button { border: none; border-radius: 8px; padding: 10px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.15s; white-space: nowrap; }
   .btn-folder { background: #334155; color: #f8fafc; }
   .btn-folder:hover { background: #475569; }
-  .btn-auth { background: #1e293b; color: #f8fafc; border: 1px solid #334155; }
-  .btn-auth:hover { border-color: #38bdf8; color: #38bdf8; }
-  .btn-auth.connected { background: #064e3b; color: #6ee7b7; border: 1px solid #059669; }
-  .btn-auth.connected:hover { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
+  .btn-login { background: #1e293b; color: #38bdf8; border: 1px solid #334155; }
+  .btn-login:hover { border-color: #38bdf8; background: #0f172a; }
   .btn-tray { background: #1e293b; color: #94a3b8; border: 1px solid #334155; }
   .btn-tray:hover { color: #f8fafc; border-color: #64748b; }
   .btn-start { background: linear-gradient(135deg, #06b6d4, #6366f1); color: white; flex: 1; padding: 12px; font-size: 15px; }
@@ -51,16 +47,16 @@ document.querySelector('#app').innerHTML = `
       <img src="/logo.png" class="logo" alt="MediaBatch" onerror="this.style.display='none'" />
       <div>
         <h1>MediaBatch</h1>
-        <div class="subtitle">Paste URLs (one per line), choose a folder, and hit download.</div>
+        <div class="subtitle">Universal video & audio downloader (YouTube, xHamster, X, Reddit, Vimeo & 1000+ sites).</div>
       </div>
     </div>
     <div class="header-actions">
-      <button class="btn-auth" id="btnAuth">Sign in to YouTube</button>
+      <button class="btn-login" id="btnLogin" title="Sign in to any site (private playlists, age-restricted content)">Browser Login</button>
       <button class="btn-tray" id="btnTray" title="Minimize to System Tray">Hide to Tray</button>
     </div>
   </div>
 
-  <textarea id="urls" placeholder="https://www.youtube.com/watch?v=..."></textarea>
+  <textarea id="urls" placeholder="Paste URLs here (one per line)..."></textarea>
 
   <div class="row">
     <input type="text" id="folder" placeholder="Download folder..." readonly />
@@ -94,39 +90,28 @@ document.querySelector('#app').innerHTML = `
 
 const logsEl = document.getElementById('logs');
 const folderEl = document.getElementById('folder');
-const authBtn = document.getElementById('btnAuth');
+const qualityEl = document.getElementById('quality');
 const fillEl = document.getElementById('progressFill');
 const pctEl = document.getElementById('statPercent');
 const speedEl = document.getElementById('statSpeed');
 const etaEl = document.getElementById('statEta');
-
-let signedIn = false;
 
 function addLog(msg) {
   logsEl.textContent += '\n' + msg;
   logsEl.scrollTop = logsEl.scrollHeight;
 }
 
-function updateAuthUI(status) {
-  signedIn = status;
-  if (signedIn) {
-    authBtn.textContent = '✓ YouTube Connected (Sign out)';
-    authBtn.classList.add('connected');
-  } else {
-    authBtn.textContent = 'Sign in to YouTube';
-    authBtn.classList.remove('connected');
-  }
-}
+folderEl.value = localStorage.getItem('mb_folder') || '';
+qualityEl.value = localStorage.getItem('mb_quality') || 'max';
 
-IsYouTubeSignedIn().then(updateAuthUI);
+qualityEl.addEventListener('change', () => {
+  localStorage.setItem('mb_quality', qualityEl.value);
+});
 
-authBtn.addEventListener('click', async () => {
-  if (signedIn) {
-    await SignOutYouTube();
-  } else {
-    const res = await SignInYouTube();
-    if (res !== 'OK') addLog('⚠️ ' + res);
-  }
+document.getElementById('btnLogin').addEventListener('click', async () => {
+  const urls = document.getElementById('urls').value;
+  const res = await OpenBrowserLogin(urls);
+  if (res !== 'OK') addLog('⚠️ ' + res);
 });
 
 document.getElementById('btnTray').addEventListener('click', async () => {
@@ -135,13 +120,16 @@ document.getElementById('btnTray').addEventListener('click', async () => {
 
 document.getElementById('btnFolder').addEventListener('click', async () => {
   const dir = await SelectFolder();
-  if (dir) folderEl.value = dir;
+  if (dir) {
+    folderEl.value = dir;
+    localStorage.setItem('mb_folder', dir);
+  }
 });
 
 document.getElementById('btnStart').addEventListener('click', async () => {
   const urls = document.getElementById('urls').value;
   const folder = folderEl.value;
-  const quality = document.getElementById('quality').value;
+  const quality = qualityEl.value;
   const res = await StartDownload(urls, folder, quality);
   if (res !== 'OK') addLog('⚠️ ' + res);
 });
@@ -151,7 +139,6 @@ document.getElementById('btnStop').addEventListener('click', async () => {
 });
 
 EventsOn('log', (msg) => addLog(msg));
-EventsOn('auth', (status) => updateAuthUI(status));
 
 EventsOn('progress', (data) => {
   const num = parseFloat(data.percent) || 0;
